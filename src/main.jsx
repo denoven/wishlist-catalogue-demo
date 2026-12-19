@@ -8,7 +8,7 @@ import './migration.css';
 import './responsive.css';
 
 function App(){
- const [data,setData]=useState(null),[categories,setCategories]=useState([]),[ordersEnabled,setOrdersEnabled]=useState(false);
+ const [data,setData]=useState(null),[categories,setCategories]=useState([]),[ordersEnabled,setOrdersEnabled]=useState(false),[catalogOrderMode,setCatalogOrderMode]=useState('newest'),[newestProductIds,setNewestProductIds]=useState([]);
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[session,setSession]=useState(null),[ready,setReady]=useState(false),[token,setToken]=useState(null);
  const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[confirmPassword,setConfirmPassword]=useState(''),[busy,setBusy]=useState(false),[forgot,setForgot]=useState(false);
  const admin=location.pathname.startsWith('/admin');
@@ -21,7 +21,7 @@ function App(){
    }catch{if(admin)setError('This sign-in link is invalid or expired. Please request a new password reset email or invitation.');}
    finally{setReady(true);}
   })();
-  if(!admin)fetch('/api/catalog',{cache:'no-store'}).then(async r=>{if(!r.ok)throw Error();return r.json();}).then(x=>{setData(x.products);setCategories(x.categories||[]);setOrdersEnabled(x.ordersEnabled===true);}).catch(()=>setError('The catalogue is temporarily unavailable. Please refresh or contact @wishlist.cw.'));
+  if(!admin)fetch('/api/catalog',{cache:'no-store'}).then(async r=>{if(!r.ok)throw Error();return r.json();}).then(x=>{setData(x.products);setCategories(x.categories||[]);setOrdersEnabled(x.ordersEnabled===true);setCatalogOrderMode(x.catalogOrderMode||'newest');setNewestProductIds(x.newestProductIds||[]);}).catch(()=>setError('The catalogue is temporarily unavailable. Please refresh or contact @wishlist.cw.'));
  },[]);
  function switchForgot(value){setForgot(value);setError('');setNotice('');setPassword('');}
  async function submit(e){
@@ -59,7 +59,7 @@ function App(){
    <a href="/">Back to catalogue</a>
   </main>;
  }
- return data?<Catalog initial={data} categories={categories} ordersEnabled={ordersEnabled}/>:<main className="admin-gate"><img src="/brand-wordmark-transparent.png" alt="Wishlist"/><p role={error?'alert':'status'}>{error||'Loading the catalogue…'}</p>{error&&<a href="https://www.instagram.com/wishlist.cw/">Contact @wishlist.cw</a>}</main>;
+ return data?<Catalog initial={data} categories={categories} ordersEnabled={ordersEnabled} catalogOrderMode={catalogOrderMode} newestProductIds={newestProductIds}/>:<main className="admin-gate"><img src="/brand-wordmark-transparent.png" alt="Wishlist"/><p role={error?'alert':'status'}>{error||'Loading the catalogue…'}</p>{error&&<a href="https://www.instagram.com/wishlist.cw/">Contact @wishlist.cw</a>}</main>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
 

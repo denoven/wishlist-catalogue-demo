@@ -1,9 +1,9 @@
 import {build} from 'esbuild';import assert from 'node:assert/strict';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {fileURLToPath,pathToFileURL} from 'node:url';import path from 'node:path';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');const temp=await mkdtemp(path.join(tmpdir(),'wishlist-admin-test-'));const buckets=new Map();let seq=0,approved=true,failProduct=null;
 globalThis.__stores={getStore:({name})=>{if(!buckets.has(name))buckets.set(name,new Map());const b=buckets.get(name);return {list:async({prefix=''})=>({blobs:[...b.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key}))}),get:async(key,opts)=>{const row=b.get(key);if(!row)return null;return structuredClone(row.data);},getWithMetadata:async(key,opts)=>{const row=b.get(key);return row?structuredClone(row):null;},setJSON:async(key,data,opts={})=>{if(failProduct===key){failProduct=null;throw Error('simulated interruption');}const prev=b.get(key);if(opts.onlyIfNew&&prev||opts.onlyIfMatch&&opts.onlyIfMatch!==prev?.etag)return {modified:false};b.set(key,{data:structuredClone(data),etag:String(++seq),metadata:{}});return {modified:true};},set:async(key,data,opts={})=>{if(opts.onlyIfNew&&b.has(key))return {modified:false};b.set(key,{data:structuredClone(data),etag:String(++seq),metadata:opts.metadata||{}});return {modified:true};}}}};
-globalThis.__auth=()=>approved?{id:'test-admin',email:'denoven@gmail.com'}:null;
+globalThis.__auth=()=>approved?{id:'test-admin',email:'admin@example.test'}:null;
 await build({entryPoints:[root+'/netlify/functions/api.mjs'],outfile:path.join(temp,'api-test.mjs'),bundle:true,platform:'node',format:'esm',plugins:[{name:'test-services',setup(b){b.onResolve({filter:/^@netlify\/blobs$/},()=>({path:'blobs',namespace:'mock'}));b.onResolve({filter:/^@netlify\/identity$/},()=>({path:'identity',namespace:'mock'}));b.onResolve({filter:/\/auth\.mjs$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='blobs'?'export const getStore=globalThis.__stores.getStore':path==='auth'?'export async function requestUser(){return globalThis.__auth()}':`export function verifyRequestOrigin(req){if(req.headers.get('origin')!==new URL(req.url).origin)throw Error('bad origin')}` }));}}]});
-const {default:api}=await import(pathToFileURL(path.join(temp,'api-test.mjs')).href);process.env.CONTEXT='preview';process.env.ADMIN_EMAILS='denoven@gmail.com';process.env.ORDERS_ENABLED='true';delete process.env.RESEND_API_KEY;
+const {default:api}=await import(pathToFileURL(path.join(temp,'api-test.mjs')).href);process.env.CONTEXT='preview';process.env.ADMIN_EMAILS='admin@example.test';process.env.ORDERS_ENABLED='true';delete process.env.RESEND_API_KEY;
 async function call(path='admin',method='GET',body){const res=await api(new Request('https://wishlist.example/api/'+path,{method,headers:{origin:'https://wishlist.example','content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}));return {status:res.status,data:await res.json()};}
 let checks=0;function ok(cond,msg){assert.ok(cond,msg);checks++;}
 approved=false;ok((await call()).status===403,'private admin access rejected');approved=true;
@@ -30,6 +30,38 @@ x=await call('admin','POST',{kind:'product',name:'Uncounted test',brand:'Test',c
 x=await call('admin','PATCH',{kind:'category-manage',mode:'rename',from:cat,to:'Renamed test department'});ok(x.status===200,'rename category');data=(await call()).data;ok(!data.categories.includes(cat),'old category removed');ok(data.products.filter(p=>p.category==='Renamed test department').length>0,'cards moved');await call('admin','POST',{kind:'category',name:'Destination'});x=await call('admin','PATCH',{kind:'category-manage',mode:'move',from:'Renamed test department',to:'Destination'});ok(x.status===200,'bulk move');ok((await call('admin','DELETE',{kind:'category',name:'Destination'})).status===409,'nonempty category cannot delete');
 const backup=(await call('admin/backup')).data;ok(backup.products.length===count+3,'export catalogue');x=await call('admin/backup-preview','POST',backup);ok(x.status===200,'backup preview');const token=x.data.token;p=(await call()).data.products.find(p=>p.id===id);await call('admin','PATCH',{kind:'archive-product',id,revision:p.revision,archived:true});ok((await call('admin/backup-restore','POST',{token})).status===409,'changed catalogue blocks stale restore');
 x=await call('admin/backup-preview','POST',backup);const token2=x.data.token;failProduct='products/'+id;x=await call('admin/backup-restore','POST',{token:token2});ok(x.status===500,'interrupted restore reported');ok((await call('admin','POST',{kind:'category',name:'Blocked during restore'})).status===409,'writes blocked during interrupted restore');ok((await call()).data.restorePending?.token===token2,'restore can resume after browser reload');x=await call('admin/backup-restore','POST',{token:token2});ok(x.status===200,'interrupted restore resumed');ok(!(await call()).data.products.find(p=>p.id===id).archived,'restored product details');ok((await call('admin/safety-backups')).data.backups.length===1,'pre-restore safety snapshot retained');ok((await call('admin','POST',{kind:'category',name:'After restore'})).status===200,'writes unblocked after restore');
-const publicData=(await call('catalog')).data;ok(publicData.products.every(p=>p.stockOrders===undefined&&p.lastRestoreId===undefined&&p.variants.every(v=>v.quantity===0||v.quantity===null)),'stock and internal order markers stay private');console.log('PASS',checks,'API integration assertions; test stores only, no live changes');
+const publicData=(await call('catalog')).data;ok(publicData.products.every(p=>p.stockOrders===undefined&&p.lastRestoreId===undefined&&p.variants.every(v=>v.quantity===0||v.quantity===null)),'stock and internal order markers stay private');
+// Display order is independent of products, prices, stock and orders.
+let sorted=(await call()).data;
+ok(sorted.catalogOrder.mode==='newest'&&sorted.catalogOrder.revision===0,'automatic newest ordering is the default');
+ok(sorted.products[0].id===untracked.id,'last created card is first');
+ok(sorted.products.findIndex(p=>p.id===extraP.id)<sorted.products.findIndex(p=>p.id===id),'older added cards follow newest first');
+ok(sorted.products.filter(p=>p.id.startsWith('initial-')).every((p,i,a)=>i===0||p.sortOrder>=a[i-1].sortOrder),'seed cards retain original order');
+const ids=sorted.products.filter(p=>!p.archived).map(p=>p.id),manualIds=[ids.at(-1),...ids.slice(0,-1)];
+const dataBefore=new Map(sorted.products.map(p=>[p.id,p])),ordersBefore=sorted.orders;
+ok((await call('admin','PATCH',{kind:'catalog-order',mode:'manual',ids:manualIds.slice(1),revision:0})).status===409,'incomplete order rejected');
+ok((await call('admin','PATCH',{kind:'catalog-order',mode:'manual',ids:[...manualIds,manualIds[0]],revision:0})).status===400,'duplicate ids rejected');
+approved=false;ok((await call('admin','PATCH',{kind:'catalog-order',mode:'manual',ids:manualIds,revision:0})).status===403,'unapproved admin cannot change order');approved=true;
+ok((await call('admin','PATCH',{kind:'catalog-order',mode:'manual',ids:manualIds,revision:0})).status===200,'save manual order atomically');
+sorted=(await call()).data;
+ok(sorted.catalogOrder.revision===1&&sorted.products[0].id===manualIds[0],'manual order persists and is returned by admin');
+ok(sorted.products.every(p=>JSON.stringify(p)===JSON.stringify(dataBefore.get(p.id)))&&JSON.stringify(sorted.orders)===JSON.stringify(ordersBefore),'order save does not edit product, image, stock or order records');
+ok((await call('catalog')).data.products[0].id===manualIds[0],'public catalogue uses saved manual order');
+ok((await call('admin','PATCH',{kind:'catalog-order',mode:'newest',ids:[],revision:0})).status===409,'stale order revision rejected');
+const afterManual=await call('admin','POST',{kind:'product',name:'Latest new card',brand:'Test',category:'Destination',optionName:'Default',price:15,quantity:1});
+ok(afterManual.status===200,'new card can be created with manual order enabled');
+sorted=(await call()).data;
+ok(sorted.products[0].id===afterManual.data.id&&sorted.products[1].id===manualIds[0],'new card goes to top of manual order');
+let oldCard=sorted.products.find(p=>p.id===id);await call('admin','PATCH',{kind:'product',id:oldCard.id,revision:oldCard.revision,name:'Updated old card',brand:oldCard.brand,category:oldCard.category,visible:oldCard.visible});
+ok((await call()).data.products[0].id===afterManual.data.id,'editing an existing card does not promote it');
+const backupWithOrder=(await call('admin/backup')).data;
+ok(backupWithOrder.catalogOrder.mode==='manual','manual order is included in backup');
+ok((await call('admin','PATCH',{kind:'catalog-order',mode:'newest',ids:[],revision:1})).status===200,'automatic mode can be restored');
+const orderRestore=await call('admin/backup-preview','POST',backupWithOrder);
+ok(orderRestore.status===200,'backup containing manual order can be previewed');
+ok((await call('admin/backup-restore','POST',{token:orderRestore.data.token})).status===200,'restore preserves saved manual order');
+ok((await call()).data.catalogOrder.mode==='manual','manual order restored from backup');
+ok((await call('catalog')).data.newestProductIds[0]===afterManual.data.id,'public newest order is available independently of manual order');
+console.log('PASS',checks,'API integration assertions; test stores only, no live changes');
 
 await rm(temp,{recursive:true,force:true});
