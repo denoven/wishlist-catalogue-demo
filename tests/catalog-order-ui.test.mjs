@@ -20,4 +20,17 @@ await test('automatic catalogue order renders newest first and retains price sor
 await test('manual order renders first and customers may independently select newest',async()=>{
  await render('manual',[first,second]);assert.deepEqual(names(),['Older product','Newer product']);assert.equal(document.querySelector('.sort-by select option').textContent,'Featured');await choose('newest');assert.deepEqual(names(),['Newer product','Older product']);
 });
+
+await test('showcase uses public IDs, filters collection, restores catalogue and focuses product',async()=>{
+ const third=p('third','Third product',1500);
+ const settings={enabled:true,showcaseIds:['new'],productIds:['new','third']};
+ await act(async()=>app.render(React.createElement(Catalog,{initial:[first,second,third],catalogOrderMode:'manual',newestProductIds:['new','third','old'],newArrivals:settings})));
+ await choose('featured');
+ assert.equal(document.querySelectorAll('.arrival-card').length,1);assert.equal(document.querySelectorAll('.product-card .arrival-badge').length,2);assert.deepEqual(names(),['Older product','Newer product','Third product']);
+ await act(async()=>document.querySelector('.arrivals-view-all').click());assert.deepEqual(names(),['Newer product','Third product']);
+ await act(async()=>document.querySelector('.arrivals-filter button').click());assert.deepEqual(names(),['Older product','Newer product','Third product']);
+ await act(async()=>document.querySelector('.arrival-card').click());assert.equal(document.activeElement.id,'product-new');
+ await act(async()=>app.render(React.createElement(Catalog,{initial:[first,second,third],newArrivals:{enabled:false,showcaseIds:[],productIds:[]}})));
+ assert.equal(document.querySelector('.new-arrivals-showcase'),null);assert.equal(document.querySelectorAll('.arrival-badge').length,0);
+});
 await act(async()=>app.unmount());dom.window.close();await rm(temp,{recursive:true,force:true});
