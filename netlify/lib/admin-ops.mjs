@@ -1,5 +1,6 @@
 import {HttpError,variant,text,imageMime} from './domain.mjs';
 import {createHash,randomUUID} from 'node:crypto';
+import {validateCatalogOrder} from './catalog-order.mjs';
 
 export function preservePhotos(product,original){
  const defaults=new Map((original?.variants||[]).map(v=>[v.id,v]));
@@ -31,12 +32,12 @@ export function planStockReturn(order,products){
  return groups;
 }
 export function restoreStockOnce(product,orderId){const receipt=product.stockOrders?.[orderId];if(!receipt||receipt.returnedAt)return product;const quantities=receipt.countedQuantities||receipt.quantities;return {...product,variants:product.variants.map(v=>({...v,quantity:v.quantity===null?null:v.quantity+(quantities[v.id]||0)})),stockOrders:{...product.stockOrders,[orderId]:{...receipt,returnedAt:new Date().toISOString()}}};}
-export function digestCatalog(products,categories){return createHash('sha256').update(JSON.stringify({products:[...products].sort((a,b)=>a.id.localeCompare(b.id)),categories:[...categories].sort()})).digest('hex');}
+export function digestCatalog(products,categories,catalogOrder){return createHash('sha256').update(JSON.stringify({products:[...products].sort((a,b)=>a.id.localeCompare(b.id)),categories:[...categories].sort(),...(catalogOrder?{catalogOrder}:{})})).digest('hex');}
 export function validateBackup(raw){
  if(raw?.format!=='wishlist-catalogue-backup'||raw.version!==1||!Array.isArray(raw.products)||!Array.isArray(raw.categories)||!raw.categories.length||raw.products.length>1500||raw.categories.length>100)throw new HttpError(400,'Choose a valid Wishlist catalogue backup.');
  const categories=raw.categories.map(c=>text(c,60));if(categories.some(c=>!c||c.toLowerCase()==='all')||new Set(categories.map(c=>c.toLowerCase())).size!==categories.length)throw new HttpError(400,'Invalid categories in backup.');
  const ids=new Set(),optionIds=new Set();const products=raw.products.map(p=>{if(typeof p.id!=='string'||!p.id||p.id.includes('/')||p.id.length>100||ids.has(p.id))throw new HttpError(400,'Invalid product IDs in backup.');ids.add(p.id);const details=validateProductBundle(p,categories);for(const v of details.variants){if(optionIds.has(v.id))throw new HttpError(400,'Duplicate option IDs in backup.');optionIds.add(v.id);}return {...p,...details,archived:!!p.archived,sortOrder:Number.isFinite(p.sortOrder)?p.sortOrder:0};});
  const images=raw.images||[];if(!Array.isArray(images)||images.length>2000)throw new HttpError(400,'Invalid backup images.');let total=0;for(const i of images){if(!/^[a-f0-9-]{36}$/.test(i.key)||typeof i.data!=='string')throw new HttpError(400,'Invalid backup image.');const bytes=Buffer.from(i.data,'base64');total+=bytes.length;if(bytes.length>3000000||imageMime(bytes)!==i.contentType||total>3000000)throw new HttpError(400,'Backup images are invalid or too large.');}
- return {format:raw.format,version:1,products,categories,images};
+ return {format:raw.format,version:1,products,categories,images,...(raw.catalogOrder!==undefined?{catalogOrder:validateCatalogOrder(raw.catalogOrder,products)}:{})};
 }
 export async function acquireAdminLock(s){const key='system/admin-write-lock',saved=await s.getWithMetadata(key,{type:'json'});if(saved?.data.until>Date.now())throw new HttpError(409,'Another administrator is saving. Please try again shortly.');const id=randomUUID();if(!(await s.setJSON(key,{id,until:Date.now()+120000},saved?{onlyIfMatch:saved.etag}:{onlyIfNew:true})).modified)throw new HttpError(409,'Another administrator is saving. Try again.');return async()=>{const current=await s.getWithMetadata(key,{type:'json'});if(current?.data.id===id)await s.setJSON(key,{id,until:0},{onlyIfMatch:current.etag});};}
